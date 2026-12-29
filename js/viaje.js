@@ -509,7 +509,12 @@ function boton(texto, etiqueta) {
   return control;
 }
 
+// En marcha se mide con el alto fijo del marco (100svh), no con innerHeight: la barra de direcciones
+// del celular cambia innerHeight al deslizar sin redimensionar el marco, y el recorrido se congelaba.
+// Los factores van con la altura de #viaje.en-marcha en estilos.css.
+const horizontal = matchMedia('(orientation: landscape)');
 function distancia() {
+  if (enMarcha) return Math.max(1, Math.round(marco.clientHeight * (horizontal.matches ? 6.5 : 7)));
   return Math.max(1, document.documentElement.scrollHeight - innerHeight);
 }
 

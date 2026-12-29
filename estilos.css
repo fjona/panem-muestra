@@ -74,8 +74,10 @@ img.foto[data-src]:not([src]) { display: none; }
 .error { color: var(--error); }
 .error:empty { display: none; }
 .cierre p a + a { margin-left: 10px; }
-#viaje.en-marcha { height: 800svh; }
-@media (orientation: landscape) { #viaje.en-marcha { height: 750svh; } }
+/* 100lvh al final: con la barra del celular escondida igual se llega a la última parada. */
+#viaje.en-marcha { height: calc(700svh + 100lvh); }
+html:has(#viaje.en-marcha) { overscroll-behavior-y: none; }
+@media (orientation: landscape) { #viaje.en-marcha { height: calc(650svh + 100lvh); } }
 #puntos { transition: opacity .16s; }
 #puntos.volando { opacity: 0; }
 .en-marcha #marco { position: fixed; inset: 0; height: 100svh; max-width: none; overflow: hidden; isolation: isolate; --mapa: calc(var(--filas-mapa, 1) * 48px + 6px); --cabecera: 62px; }
