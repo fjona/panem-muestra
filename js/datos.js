@@ -114,4 +114,4 @@ export const datos = {
 };
 
 export const basica = datos.version === 'basica' ||
-  globalThis.name === 'basica';
+  new URLSearchParams(globalThis.location?.search).get('version') === 'basica';
