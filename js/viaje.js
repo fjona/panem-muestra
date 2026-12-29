@@ -595,7 +595,7 @@ function actualizar(tiempo) {
   if (trayecto) {
     trayecto.desde ??= tiempo;
     const t = Math.min(1, (tiempo - trayecto.desde) / trayecto.duracion);
-    const suave = trayecto.iman ? t * (2 - t) : t * t * (3 - 2 * t);
+    const suave = trayecto.iman || trayecto.paso ? t * (2 - t) : t * t * (3 - 2 * t);
     scrollTo(0, trayecto.inicio + (trayecto.fin - trayecto.inicio) * suave);
     if (t === 1) {
       const { foco } = trayecto;
@@ -1150,14 +1150,123 @@ function terminarGiro() {
   solicitar();
 }
 
+// Un gesto, una sección: con el dedo, la rueda o el teclado se llega a la parada vecina y ahí se detiene.
+// Las paradas están a menos de una pantalla entre sí; con la inercia del navegador se pasaban varias de largo.
+let gesto;
+let rueda = { tiempo: -Infinity, delta: 0, suma: 0 };
+
+function paradaVecina(direccion, desde = scrollY) {
+  const tope = parada => avanceDe(parada.cuadro) * distancia();
+  return direccion > 0 ? paradas.find(p => tope(p) > desde + 3) : paradas.findLast(p => tope(p) < desde - 3);
+}
+
+function pasarA(fin) {
+  const cuadros = Math.abs(cuadroEn(fin / distancia()) - cuadroEn(scrollY / distancia()));
+  clearTimeout(esperaPaso);
+  cuadroManual = undefined;
+  // Si el dedo ya dejó la imagen en la sección no hay viaje que hacer: el gesto siguiente debe contar.
+  if (calma.matches || Math.abs(fin - scrollY) < 2) {
+    scrollTo({ top: fin, behavior: 'instant' });
+    scrollDeAjuste = scrollY;
+  } else trayecto = { inicio: scrollY, fin, paso: true, duracion: Math.min(1300, 300 + 24 * cuadros) };
+  solicitar();
+}
+
+function pasarSeccion(direccion, desde) {
+  const parada = paradaVecina(direccion, desde);
+  if (parada) pasarA(Math.round(avanceDe(parada.cuadro) * distancia()));
+  return Boolean(parada);
+}
+
+function recorridoLibre() {
+  return enMarcha && !abierto && !document.querySelector('dialog[open]');
+}
+
+// Las listas con desplazamiento propio se mueven solas mientras les quede contenido.
+function mueveOtraCosa(elemento, direccion) {
+  for (let e = elemento; e && e !== marco; e = e.parentElement) {
+    if (e.scrollHeight <= e.clientHeight + 1 || !/auto|scroll/.test(getComputedStyle(e).overflowY)) continue;
+    if (direccion > 0 ? e.scrollTop + e.clientHeight < e.scrollHeight - 1 : e.scrollTop > 0) return true;
+  }
+  return false;
+}
+
+function moverGesto(evento) {
+  if (!gesto) return;
+  if (evento.touches.length !== 1) {
+    if (!gesto.vertical) gesto = undefined;
+    return;
+  }
+  const { clientX, clientY } = evento.touches[0];
+  const dy = gesto.y - clientY;
+  if (!gesto.vertical) {
+    if (!dy && clientX === gesto.x) return;
+    if (Math.abs(clientX - gesto.x) > Math.abs(dy) || mueveOtraCosa(evento.target, dy)) {
+      gesto = undefined;
+      return;
+    }
+    gesto.vertical = true;
+  }
+  if (evento.cancelable) evento.preventDefault();
+  gesto.dy = dy;
+  if (gesto.enVuelo) return;
+  const vecina = paradaVecina(dy, gesto.scroll);
+  if (!vecina) return;
+  const tope = Math.round(avanceDe(vecina.cuadro) * distancia());
+  scrollTo({ top: dy > 0 ? Math.min(tope, gesto.scroll + dy) : Math.max(tope, gesto.scroll + dy), behavior: 'instant' });
+}
+
+function soltarGesto() {
+  const { vertical, enVuelo, dy, scroll } = gesto;
+  gesto = undefined;
+  if (!vertical || enVuelo || !recorridoLibre()) return;
+  if (Math.abs(dy) < 24) pasarA(scroll);
+  else pasarSeccion(dy, scroll);
+}
+
 function contarDedos(evento) {
   dedos = evento.touches.length;
-  if (!dedos) programarLlegada();
+  if (dedos) return;
+  if (gesto) soltarGesto();
+  programarLlegada();
 }
+
+// Declara en el marco que el gesto puede cancelarse; quien lo mueve es el elemento tocado.
+marco.addEventListener('touchmove', () => {}, { passive: false });
+marco.addEventListener('wheel', evento => {
+  const { deltaY, deltaMode, timeStamp } = evento;
+  if (evento.ctrlKey || !recorridoLibre() || Math.abs(evento.deltaX) >= Math.abs(deltaY) ||
+      mueveOtraCosa(evento.target, deltaY)) return;
+  evento.preventDefault();
+  const delta = deltaY * (deltaMode ? 40 : 1);
+  // La inercia del panel táctil va decreciendo: no cuenta como un gesto nuevo.
+  const nuevo = timeStamp - rueda.tiempo > 250 || delta * rueda.delta < 0 ||
+    Math.abs(delta) >= 50 && Math.abs(delta) >= Math.abs(rueda.delta);
+  rueda = { tiempo: timeStamp, delta, suma: nuevo ? delta : rueda.suma + (rueda.suma ? delta : 0) };
+  if (trayecto?.paso) rueda.suma = 0;
+  else if (Math.abs(rueda.suma) >= 20) {
+    rueda.suma = 0;
+    pasarSeccion(delta);
+  }
+}, { passive: false });
 
 // La etiqueta tocada puede salir de la página a mitad del gesto: su fin solo le llega a ella.
 addEventListener('touchstart', evento => {
   contarDedos(evento);
+  if (dedos > 1) {
+    if (!gesto?.vertical) gesto = undefined;
+  } else if (recorridoLibre() && marco.contains(evento.target) && !evento.target.closest('input:not([type="range"]), textarea, select')) {
+    const { clientX: x, clientY: y } = evento.touches[0];
+    // Si la sección anterior ya casi llegó, el gesto parte desde ella en vez de perderse.
+    if (trayecto?.paso && performance.now() - trayecto.desde > trayecto.duracion * .7) {
+      scrollTo({ top: trayecto.fin, behavior: 'instant' });
+      scrollDeAjuste = scrollY;
+      trayecto = undefined;
+      solicitar();
+    }
+    gesto = { x, y, dy: 0, scroll: scrollY, enVuelo: Boolean(trayecto?.paso) };
+    evento.target.addEventListener('touchmove', moverGesto, { passive: false });
+  } else gesto = undefined;
   for (const tipo of ['touchend', 'touchcancel']) evento.target.addEventListener(tipo, contarDedos, { passive: true });
 }, { passive: true });
 for (const tipo of ['touchend', 'touchcancel']) addEventListener(tipo, contarDedos, { passive: true });
@@ -1190,9 +1299,9 @@ verViaje.addEventListener('click', () => {
   irA(portada ?? paradas[0]);
 });
 
-addEventListener('wheel', () => interrumpir(), { passive: true });
+addEventListener('wheel', () => { if (!trayecto?.paso) interrumpir(); }, { passive: true });
 addEventListener('pointerdown', evento => {
-  if (!verViaje.contains(evento.target) && !menuBoton.contains(evento.target)) interrumpir();
+  if (!trayecto?.paso && !verViaje.contains(evento.target) && !menuBoton.contains(evento.target)) interrumpir();
 });
 addEventListener('keydown', evento => {
   if (evento.defaultPrevented || buscar('#salida-pedido').open) return;
@@ -1203,6 +1312,12 @@ addEventListener('keydown', evento => {
   if (demostracion && !(evento.target === verViaje && ['Enter', ' '].includes(evento.key))) interrumpir();
   if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(evento.key)) return;
   if (evento.target.closest('input, button, a, summary')) return;
+  const paso = { ArrowDown: 1, PageDown: 1, ' ': evento.shiftKey ? -1 : 1, ArrowUp: -1, PageUp: -1 }[evento.key];
+  if (paso && recorridoLibre() && !evento.ctrlKey && !evento.metaKey && !evento.altKey) {
+    evento.preventDefault();
+    if (!trayecto?.paso) pasarSeccion(paso);
+    return;
+  }
   interrumpir();
 });
 let distanciaAnterior;
